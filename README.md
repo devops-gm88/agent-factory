@@ -1,6 +1,6 @@
 # agent-factory
 
-$0 local shell gates detect; paid LLM agents run only on verified findings—with hard daily/weekly budget ceilings and isolated worktrees.
+$0 local shell gates detect; paid LLM agents run only on verified findings, with hard daily/weekly budget ceilings and isolated worktrees.
 
 Most agent fleets pay a model to reread every page every day, so a one-line HTML typo costs the same as a real incident.
 
@@ -27,7 +27,7 @@ The gate never escalates. It writes a finding file, and only that file can trigg
 ## Quickstart
 
 ```sh
-git clone https://github.com/your-org/agent-factory.git
+git clone https://github.com/devops-gm88/agent-factory.git
 cd agent-factory
 ./bin/selftest
 ```
