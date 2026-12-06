@@ -1,0 +1,9 @@
+{
+  "note": "Answer key for bin/selftest. If the detector stops finding these, the gate has gone blind.",
+  "counts": {"pages": 2, "findings": 3},
+  "must_find": [
+    {"kind": "broken-ref", "severity": "high", "file": "index.html", "ref": "/missing/"},
+    {"kind": "broken-ref", "severity": "high", "file": "index.html", "ref": "js/missing.js"},
+    {"kind": "ref-escapes-root", "severity": "high", "file": "index.html", "ref": "../../outside.png"}
+  ]
+}

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.agent-factory.dispatch</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__FACTORY__/bin/dispatch</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <!-- One calendar trigger, after the free sweep. Paid runs are guarded by factory.conf. -->
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>6</integer>
+    <key>Minute</key>
+    <integer>50</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>__FACTORY__/logs/launchd-dispatch.out</string>
+  <key>StandardErrorPath</key>
+  <string>__FACTORY__/logs/launchd-dispatch.err</string>
+</dict>
+</plist>

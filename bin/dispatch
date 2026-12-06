@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# agent-factory/bin/dispatch [loop]: spend on queued findings, oldest first, one at a time.
+# This is the only cron entrypoint that can cost money. bin/gate never does.
+#
+# Stops the whole batch on: deferral (peak pricing), a budget ceiling, or an exhausted finding.
+# A failure of one run does NOT abort the batch; it counts against the same budget, so a broken
+# loop cannot burn the day's allowance by itself.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FACTORY="$(cd "$HERE/.." && pwd)"
+PY="${PY:-python3}"
+only="${1:-}"
+
+. "$FACTORY/factory.conf" || exit 20
+mkdir -p "$FACTORY/logs"
+
+# The paid runner is supplied per deployment. It must accept <loop> <finding.json>.
+RUNNER="${ESCALATE_BIN:-$HERE/escalate.sh}"
+[ -x "$RUNNER" ] || {
+  echo "dispatch: paid runner not executable: $RUNNER (set ESCALATE_BIN)" >&2
+  exit 20
+}
+
+last_event() { tail -1 "$FACTORY/runs/ledger.jsonl" 2>/dev/null | jq -r '.event // ""' 2>/dev/null; }
+
+n=0
+# Oldest first: the queue is evidence of how long a real defect has been red.
+list="$(find "$FACTORY/findings" -mindepth 2 -maxdepth 2 -name '*.json' -not -path '*/archive/*' -not -path '*/human/*' 2>/dev/null | sort)"
+[ -n "$list" ] || { echo "dispatch: queue empty"; exit 0; }
+
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  loop="$(basename "$(dirname "$f")")"
+  [ -z "$only" ] || [ "$loop" = "$only" ] || continue
+  echo "dispatch: $loop $(basename "$f")"
+  "$RUNNER" "$loop" "$f"
+  rc=$?
+  n=$((n + 1))
+  ev="$(last_event)"
+  case "$ev" in
+    deferred|budget-stop|gave-up)
+      echo "dispatch: stopping after $n run(s), last event: $ev"
+      exit 0 ;;
+  esac
+  [ "$rc" -le 1 ] || { echo "dispatch: escalate hard-failed (exit $rc), stopping" >&2; exit "$rc"; }
+done <<< "$list"
+
+echo "dispatch: handled $n queued finding(s)"

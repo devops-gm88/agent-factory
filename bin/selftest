@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# agent-factory/bin/selftest: prove the gate still catches what it was built to catch.
+# Runs the links detector against fixtures/links-broken and compares it with the answer key.
+# Free, offline, no dsh. A gate that has never failed is an unknown (LST-98).
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FACTORY="$(cd "$HERE/.." && pwd)"
+PY="${PY:-python3}"
+fix="${1:-$FACTORY/fixtures/links-broken}"
+
+[ -d "$fix" ] || { echo "selftest: FAIL, fixture not found: $fix"; exit 1; }
+tmp="$(mktemp "${TMPDIR:-/tmp}/agent-factory-selftest.XXXXXX")" || exit 1
+trap 'rm -f "$tmp"' EXIT INT TERM
+
+out="$("$PY" "$FACTORY/scripts/detect_links.py" --root "$fix" 2>&1)"; rc=$?
+[ "$rc" = "10" ] || {
+  echo "selftest: FAIL, detector exit $rc, expected 10"
+  printf '%s\n' "$out" | head -5
+  exit 1
+}
+printf '%s' "$out" > "$tmp"
+
+"$PY" - "$fix/expected.json" "$tmp" <<'PY'
+import json
+import sys
+
+want = json.load(open(sys.argv[1], encoding="utf-8"))
+got = json.load(open(sys.argv[2], encoding="utf-8"))
+found = {(f["kind"], f["severity"], f["file"], (f.get("ref") or "")) for f in got["findings"]}
+expected = {(w["kind"], w["severity"], w["file"], w["ref"]) for w in want["must_find"]}
+
+bad = [w for w in want["must_find"] if (w["kind"], w["severity"], w["file"], w["ref"]) not in found]
+extra = [f for f in got["findings"] if f["severity"] == "high"
+         and (f["kind"], f["severity"], f["file"], (f.get("ref") or "")) not in expected]
+
+if bad or extra:
+    print("selftest: FAIL")
+    for w in bad:
+        print("  missing:", w)
+    for f in extra:
+        print("  unexpected high:", f["file"], f.get("ref"))
+    sys.exit(1)
+
+if got["counts"]["findings"] != want["counts"]["findings"]:
+    print(f"selftest: FAIL, {got['counts']['findings']} findings, expected {want['counts']['findings']}")
+    sys.exit(1)
+
+if got["counts"]["pages"] != want["counts"]["pages"]:
+    print(f"selftest: FAIL, {got['counts']['pages']} pages, expected {want['counts']['pages']}")
+    sys.exit(1)
+
+print(f"selftest: PASS, {got['counts']['pages']} pages, {got['counts']['findings']} planted faults found,"
+      f" all {len(want['must_find'])} expected")
+PY

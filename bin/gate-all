@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# agent-factory/bin/gate-all: the 06:30 free sweep. Every loop whose loop.conf declares
+# SCHEDULE="daily", sequentially, no paid model.
+# Cadence lives in each loop.conf, never in a name match here: SCHEDULE="manual" loops
+# (for example network probes) are skipped and run by hand with bin/gate.
+# Exit 0 when every gate ran; 1 when any gate itself broke (a red site is data, a broken gate is a fault).
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FACTORY="$(cd "$HERE/.." && pwd)"
+. "$FACTORY/factory.conf"
+
+mkdir -p "$FACTORY/logs"
+log="$FACTORY/logs/gate-all.log"
+: > "$log"
+fails=0; reds=0; ok=0; manual=0
+start=$(date +%s)
+
+for c in "$FACTORY"/loops/*/loop.conf; do
+  [ -f "$c" ] || continue
+  loop="$(basename "$(dirname "$c")")"
+  # Read the loop's own declaration. Sourced in a subshell so one loop.conf can never leak a
+  # variable into this sweep, and an absent key defaults to "daily" (opt in, say up to opt out).
+  schedule="$( set +u; . "$c" >/dev/null 2>&1; printf '%s' "${SCHEDULE:-daily}" )"
+  [ "$schedule" = "daily" ] || { manual=$((manual + 1)); continue; }
+  printf '%s ' "$(date +%H:%M:%S)" >> "$log"
+  out="$("$HERE/gate" "$loop" 2>&1)"; rc=$?
+  printf '%-16s rc=%-2s %s\n' "$loop" "$rc" "$(printf '%s' "$out" | tail -1)" >> "$log"
+  case "$rc" in
+    0)  case "$out" in *"clean"*) ok=$((ok+1));; *) reds=$((reds+1));; esac ;;
+    *)  fails=$((fails+1)) ;;
+  esac
+done
+
+dur=$(( $(date +%s) - start ))
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) gate-all: ${dur}s clean=${ok} findings=${reds} broken=${fails} manual=${manual}" | tee -a "$log"
+tail -n +1 "$log" | sed -n '1,40p'
+[ "$fails" -eq 0 ] || exit 1

@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# agent-factory/bin/gate <loop>: the T0/T1 entrypoint. No DSH and no paid model. Detectors that
+# read the public web are marked SCHEDULE="manual"; every daily loop is local files only.
+#
+# Exit 0  = the gate ran (clean, unchanged, or queued). Cron must treat 0 as "healthy".
+# Exit 20 = the gate itself is broken (missing loop, unreadable target, bad JSON).
+#
+# The gate never escalates. It queues a finding file; bin/dispatch decides whether to spend.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FACTORY="$(cd "$HERE/.." && pwd)"
+PY="${PY:-python3}"
+loop="${1:?usage: gate <loop>}"
+
+. "$FACTORY/factory.conf" || exit 20
+CONF="$FACTORY/loops/$loop/loop.conf"
+[ -f "$CONF" ] || { echo "gate: unknown loop '$loop'" >&2; exit 20; }
+. "$CONF" || exit 20
+
+mkdir -p "$FACTORY/state/locks" "$FACTORY/findings/$loop" \
+         "$FACTORY/runs/$loop" "$FACTORY/logs"
+
+LOCK="$FACTORY/state/locks/$loop.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  pid="$(cat "$LOCK/pid" 2>/dev/null || echo 0)"
+  if [ "$pid" != "0" ] && kill -0 "$pid" 2>/dev/null; then
+    echo "gate $loop: already running (pid $pid), skipping this tick"
+    exit 0
+  fi
+  rm -rf "$LOCK"; mkdir "$LOCK" 2>/dev/null || { echo "gate $loop: lock unavailable" >&2; exit 20; }
+fi
+echo $$ > "$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT INT TERM
+
+LOG="$FACTORY/runs/$loop/.detect.json"
+ERR="$FACTORY/runs/$loop/.detect.err"
+rm -f "$LOG" "$ERR"
+
+"$PY" "$FACTORY/scripts/timeout_run.py" "${DETECT_TIMEOUT:-300}" \
+      ${DETECT_CMD[@]+"${DETECT_CMD[@]}"} >"$LOG" 2>"$ERR"
+rc=$?
+
+ledger() { "$PY" "$FACTORY/scripts/ledger.py" --loop "$loop" --rc "$rc" "$@"; }
+
+case "$rc" in
+  0)  # A loop that has gone green must not leave a stale finding in the queue: dispatch would pay
+      # to diagnose a bug that no longer exists. Archive, do not delete, the ledger keeps the trail.
+      archived=0
+      for stale in "$FACTORY/findings/$loop"/*.json; do
+        [ -e "$stale" ] || continue
+        mkdir -p "$FACTORY/findings/archive/$loop"
+        mv "$stale" "$FACTORY/findings/archive/$loop/" && archived=$((archived + 1))
+      done
+      if [ "${archived:-0}" -gt 0 ]; then
+        ledger --event clean --note "archived $archived stale finding(s)"
+        echo "gate $loop: clean, archived $archived stale finding(s)"
+      else
+        ledger --event clean
+        echo "gate $loop: clean"
+      fi
+      exit 0 ;;
+  10) ;;
+  *)  tail -5 "$ERR" 2>/dev/null | sed 's/^/  /' >&2
+      ledger --event gate-error --note "detector exit $rc"
+      echo "gate $loop: DETECTOR BROKEN (exit $rc), no finding queued" >&2
+      exit 20 ;;
+esac
+
+out="$("$PY" "$FACTORY/scripts/enqueue.py" --loop "$loop" --detect "$LOG" \
+        --outdir "$FACTORY/findings/$loop" --state "$FACTORY/state/last_$loop.json")" || {
+  ledger --event enqueue-error; exit 20; }
+
+path="$(printf '%s' "$out" | jq -r '.written // ""')"
+digest="$(printf '%s' "$out" | jq -r '.digest')"
+count="$(printf '%s' "$out" | jq -r '.findings')"
+
+if [ -z "$path" ]; then
+  ledger --event unchanged --findings "$count" --digest "$digest"
+  echo "gate $loop: $count finding(s), same as last run, not re-queued"
+  exit 0
+fi
+
+ledger --event findings --findings "$count" --digest "$digest" --path "$path"
+if [ "${NOTIFY:-no}" = "yes" ] && [ -x "$FACTORY/scripts/notify.sh" ]; then
+  sev="$(jq -r '[.findings[].severity] | unique | join(",")' "$LOG" 2>/dev/null)"
+  "$FACTORY/scripts/notify.sh" "factory: $loop $count finding(s) [$sev]" || true
+fi
+echo "gate $loop: $count finding(s) queued -> $path"
