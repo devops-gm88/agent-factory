@@ -42,6 +42,25 @@ rc=$?
 
 ledger() { "$PY" "$FACTORY/scripts/ledger.py" --loop "$loop" --rc "$rc" "$@"; }
 
+# DRY=1 is for proving a loop before it runs for real: probe, record the run, but never queue a
+# finding and never notify. The ledger still gets the evidence (append-only), so a dry run leaves
+# a trail without side effects. Default DRY=0 keeps bin/gate-all unchanged.
+if [ "${DRY:-0}" = "1" ]; then
+  if [ "$rc" = "10" ]; then
+    n="$(jq -r '.counts.findings // (.findings | length) // 0' "$LOG" 2>/dev/null || echo 0)"
+  elif [ "$rc" = "0" ]; then
+    n=0
+  else
+    tail -5 "$ERR" 2>/dev/null | sed 's/^/  /' >&2
+    ledger --event gate-error --note "detector exit $rc (dry run)"
+    echo "gate $loop: DETECTOR BROKEN (exit $rc), dry run, no finding queued" >&2
+    exit 20
+  fi
+  ledger --event dry-run --findings "$n" --note "DRY=1: no queue, no notify"
+  echo "gate $loop: DRY rc=$rc findings=$n (no queue, no notify)"
+  exit 0
+fi
+
 case "$rc" in
   0)  # A loop that has gone green must not leave a stale finding in the queue: dispatch would pay
       # to diagnose a bug that no longer exists. Archive, do not delete, the ledger keeps the trail.
@@ -83,6 +102,13 @@ fi
 ledger --event findings --findings "$count" --digest "$digest" --path "$path"
 if [ "${NOTIFY:-no}" = "yes" ] && [ -x "$FACTORY/scripts/notify.sh" ]; then
   sev="$(jq -r '[.findings[].severity] | unique | join(",")' "$LOG" 2>/dev/null)"
-  "$FACTORY/scripts/notify.sh" "factory: $loop $count finding(s) [$sev]" || true
+  # A detector may name the condition itself (for example the tenant above its spend threshold).
+  # Empty means the established generic message, so existing loops are unchanged.
+  note="$(jq -r '.notify // empty' "$LOG" 2>/dev/null)"
+  if [ -n "$note" ]; then
+    "$FACTORY/scripts/notify.sh" "$note" || true
+  else
+    "$FACTORY/scripts/notify.sh" "factory: $loop $count finding(s) [$sev]" || true
+  fi
 fi
 echo "gate $loop: $count finding(s) queued -> $path"
